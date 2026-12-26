@@ -206,9 +206,11 @@ tr:hover td { background: var(--surface2); }
     </div>
     <div class="flex-end" style="margin-top:14px;gap:8px;">
       <button class="btn btn-sm" onclick="window.print()">🖨️ 集計表を印刷</button>
+      <button class="btn btn-sm" onclick="callLineNotify('send')">📩 LINEで保護者に送信</button>
+      <button class="btn btn-sm" onclick="callLineNotify('remind')">🔔 未回答の人に催促</button>
       <button class="btn btn-primary btn-sm" onclick="closeMonth()">✓ 月末を確定する</button>
     </div>
-    <div style="font-size:12px;color:var(--text2);margin-top:10px;">「月末を確定する」を押すと、保護者の意向どおりに来月の前月繰越へ反映されます（繰り越し＝最終残高を引き継ぐ／払い戻し＝0円に戻す）。<strong>確定すると、この月の集計表の表示は変わります。先に印刷して残してください。</strong>未回答のお子さんは確定されません。</div>
+    <div style="font-size:12px;color:var(--text2);margin-top:10px;">進め方：①集計表を印刷 → ②「LINEで保護者に送信」（保護者がボタンを押すと、この表の「保護者の意向」に自動で入ります）→ ③回答がそろったら「月末を確定する」。確定すると意向どおりに来月の前月繰越へ反映されます（繰り越し＝最終残高を引き継ぐ／払い戻し＝0円に戻す）。<strong>確定すると、この月の集計表の表示は変わります。</strong>未回答のお子さんは確定されません。</div>
     <div id="m-result"></div>
   </div>
   <div class="card">
@@ -226,7 +228,7 @@ tr:hover td { background: var(--surface2); }
   <div class="page-title">お子さん管理</div>
   <div class="card">
     <div class="card-title"><div class="card-title-icon">👦</div>登録中のお子さん</div>
-    <table><thead><tr><th>お名前</th><th>前月繰越</th><th>登録日</th><th></th></tr></thead><tbody id="children-body"></tbody></table>
+    <table><thead><tr><th>お名前</th><th>前月繰越</th><th>連携コード</th><th>LINE</th><th>登録日</th><th></th></tr></thead><tbody id="children-body"></tbody></table>
     <hr class="sep">
     <div class="card-title" style="margin-bottom:12px;"><div class="card-title-icon">➕</div><span id="c-form-title">新規登録</span></div>
     <div class="grid2">
@@ -308,6 +310,8 @@ const sbUpdate = (t,id,d) => sbReq(t+'?id=eq.'+id, { method:'PATCH', headers:{ P
 const sbDelete = (t,id) => sbReq(t+'?id=eq.'+id, { method:'DELETE' });
 
 const BUDGET_PER_DAY = 100;
+const NOTIFY_KEY = 'xxvlxfwrqau4ffgx5w9hsewp';
+function makeLinkCode(){ const chars='ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let code=''; do{ code=''; for(let i=0;i<6;i++) code+=chars[Math.floor(Math.random()*chars.length)]; }while(children.some(c=>c.link_code===code)); return code; }
 let children=[], staffList=[], priceList=[], entries=[];
 let kMode='list', deleteTarget=null;
 
@@ -486,6 +490,22 @@ async function setParentChoice(cid,val){
   catch(e){ setSyncStatus('err'); alert('保存に失敗しました。'); }
 }
 
+async function callLineNotify(mode){
+  const ym=document.getElementById('m-month').value; if(!ym) return;
+  const res=document.getElementById('m-result');
+  if(mode==='send'&&!confirm(ymLabel(ym)+'の内訳と「繰り越し／払い戻し」ボタンを、LINE連携済みの保護者へ送ります。よろしいですか？')) return;
+  if(mode==='remind'&&!confirm('まだ回答していない保護者へ、催促のLINEを送ります。よろしいですか？')) return;
+  setSyncStatus('loading');
+  try{
+    const r=await fetch(SUPABASE_URL+'/functions/v1/line-notify',{method:'POST',headers:{'Content-Type':'application/json','x-function-key':NOTIFY_KEY},body:JSON.stringify({ym,mode})});
+    if(!r.ok) throw new Error(await r.text());
+    const j=await r.json(); setSyncStatus('ok');
+    let msg=`✓ LINEを ${j.sent}件 送りました。`;
+    if(j.unlinked&&j.unlinked.length) msg+=`\n未連携のため送れなかった方：${j.unlinked.join('、')}（お子さん管理の連携コードを保護者にお伝えください）`;
+    notice(res,'success',msg.replace(/\n/g,'<br>'));
+  } catch(e){ setSyncStatus('err'); notice(res,'error','⚠️ LINE送信に失敗しました。連携の設定が済んでいるか確認してください。'); }
+}
+
 async function closeMonth(){
   const ym=document.getElementById('m-month').value; if(!ym) return;
   const res=document.getElementById('m-result');
@@ -511,9 +531,11 @@ async function closeMonth(){
 // ===== お子さん管理 =====
 function renderChildren(){
   const tbody=document.getElementById('children-body');
-  if(!children.length){ tbody.innerHTML='<tr><td colspan="4" style="text-align:center;color:var(--text3);padding:16px;">まだ登録がありません</td></tr>'; return; }
+  if(!children.length){ tbody.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:16px;">まだ登録がありません</td></tr>'; return; }
   tbody.innerHTML=children.map(c=>`<tr>
     <td><strong>${c.name}</strong></td><td>¥${(c.carry_over||0).toLocaleString()}</td>
+    <td style="font-weight:700;letter-spacing:2px;">${c.link_code||'—'}</td>
+    <td>${c.line_user_id?'<span class="badge badge-green">連携済み</span>':'<span class="badge badge-amber">未連携</span>'}</td>
     <td style="font-size:12px;color:var(--text3);">${c.created_at||''}</td>
     <td><button class="btn btn-sm" onclick="editChild('${c.id}')">編集</button> <button class="btn btn-danger" onclick="openDeleteModal('child','${c.id}','${c.name}')">削除</button></td>
   </tr>`).join('');
@@ -543,14 +565,16 @@ async function addChild(){
   setSyncStatus('loading');
   if(editingChildId){
     const id=editingChildId;
-    try{ await sbUpdate('children',id,{name,carry_over:carry});
-      const c=children.find(x=>x.id===id); c.name=name; c.carry_over=carry; setSyncStatus('ok');
+    try{ const cur=children.find(x=>x.id===id);
+      const patch={name,carry_over:carry}; if(!cur.link_code) patch.link_code=makeLinkCode();
+      await sbUpdate('children',id,patch);
+      const c=cur; c.name=name; c.carry_over=carry; if(patch.link_code)c.link_code=patch.link_code; setSyncStatus('ok');
       cancelEditChild();
       notice(res,'success',`✓ ${name} の登録内容を更新しました`); renderChildren(); initKinyuu();
     } catch(e){ setSyncStatus('err'); notice(res,'error','⚠️ 保存に失敗しました'); }
     return;
   }
-  const data={id:uid(),name,carry_over:carry,parent_choice:null,created_at:nowDate()};
+  const data={id:uid(),name,carry_over:carry,parent_choice:null,created_at:nowDate(),link_code:makeLinkCode()};
   try{ await sbInsert('children',data); children.push(data); setSyncStatus('ok');
     document.getElementById('c-name').value=''; document.getElementById('c-carry').value=0;
     notice(res,'success',`✓ ${name} を登録しました`); renderChildren(); initKinyuu();
